@@ -6,28 +6,30 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useFirestore } from '@/firebase';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose, DialogDescription } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogClose, DialogDescription, DialogTrigger } from '@/components/ui/dialog';
 import type { Table as TableType, TableStatus, Order, Bill, CustomerOrder, OrderItem, Customer } from '@/lib/types';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
-import { PlusCircle, Trash2, LayoutTemplate, Sparkles, Users, CheckCircle2, Bookmark, Printer, Repeat, Edit, SparklesIcon, UserCheck, BookmarkX, Eye, X, BookMarked, Armchair, QrCode, BellDot, Check, CookingPot } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { PlusCircle, Trash2, LayoutTemplate, Sparkles, Users, CheckCircle2, Bookmark, Printer, Repeat, Edit, SparklesIcon, UserCheck, BookmarkX, Eye, X, BookMarked, Armchair, QrCode, BellDot, Check, CookingPot, BedDouble, Key, CreditCard, Backpack, Clock } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
-import { format, isSameDay, formatDistanceToNow, formatDistanceToNowStrict } from 'date-fns';
+import { format, isSameDay, formatDistanceToNow, formatDistanceToNowStrict, isAfter, startOfWeek, startOfMonth } from 'date-fns';
 import { useToast } from '@/hooks/use-toast';
 import { Input } from './ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from './ui/alert-dialog';
 import { generateReceipt } from '@/ai/flows/dynamic-receipt-discount-reasoning';
 import { useLanguage } from '@/contexts/language-context';
+import LostAndFound from './lost-and-found';
 
 const statusBaseColors: Record<TableStatus, string> = {
-  Available: 'bg-green-400 hover:bg-green-500',
-  Occupied: 'bg-red-400 hover:bg-red-500',
-  Reserved: 'bg-blue-400 hover:bg-blue-500',
-  Cleaning: 'bg-amber-300 hover:bg-amber-400',
+  Available: 'bg-emerald-500 hover:bg-emerald-600', // Vacant (Green)
+  Occupied: 'bg-rose-500 hover:bg-rose-600', // Occupied (Red)
+  Reserved: 'bg-amber-500 hover:bg-amber-600', // Booked (Gold)
+  Cleaning: 'bg-blue-400 hover:bg-blue-500', // Cleaning (Blue)
 };
 
 const getDynamicColor = (status: TableStatus) => {
@@ -69,7 +71,7 @@ function TableQrDialog({
       printWindow.document.write(`
         <html>
           <head>
-            <title>QR Code for Table ${table.id}</title>
+            <title>QR Code for Room ${table.id}</title>
             <style>
               body { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; font-family: sans-serif; }
               img { max-width: 80%; }
@@ -77,8 +79,8 @@ function TableQrDialog({
             </style>
           </head>
           <body>
-            <h1>Table ${table.id}</h1>
-            <img src="${qrUrl}" alt="QR Code for Table ${table.id}" />
+            <h1>Room ${table.id}</h1>
+            <img src="${qrUrl}" alt="QR Code for Room ${table.id}" />
             <script>
               window.onload = function() {
                 window.print();
@@ -96,13 +98,13 @@ function TableQrDialog({
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>QR Code for Table ${table.id}</DialogTitle>
+          <DialogTitle>QR Code for Room ${table.id}</DialogTitle>
           <DialogDescription>
             Scan this code to view the menu and order.
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col items-center justify-center py-8">
-          <img src={qrUrl} alt={`QR Code for Table ${table.id}`} />
+          <img src={qrUrl} alt={`QR Code for Room ${table.id}`} />
           <a href={orderUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-muted-foreground mt-2 hover:underline">{orderUrl}</a>
         </div>
         <DialogFooter>
@@ -120,9 +122,9 @@ interface TableManagementProps {
   tables: TableType[];
   orders: Order[];
   billHistory: Bill[];
-  updateTableStatus: (tableIds: number[], status: TableStatus, reservationDetails?: TableType['reservationDetails']) => void;
-  updateTableDetails: (tableId: number, details: { name?: string, seats?: number }) => void;
-  addTable: () => void;
+  updateTableStatus: (tableIds: number[], status: TableStatus, reservationDetails?: TableType['reservationDetails'], currentGuest?: TableType['currentGuest']) => void;
+  updateTableDetails: (tableId: number, details: { name?: string, seats?: number, tariff?: number }) => void;
+  addTable: (customId?: number | { start: number, count: number } | { id: number, name: string }) => void;
   removeLastTable: () => void;
   occupancyCount: Record<number, number>;
   onEditOrder: (order: Order) => void;
@@ -140,6 +142,133 @@ interface TableManagementProps {
   customers: Customer[];
   setCustomers: (customers: Customer[]) => void;
   currency: string;
+}
+
+function CheckInDialog({
+  isOpen,
+  onOpenChange,
+  room,
+  onSubmit,
+}: {
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  room: TableType | null;
+  onSubmit: (guestDetails: NonNullable<TableType['currentGuest']>) => void;
+}) {
+  const [name, setName] = useState('');
+  const [mobile, setMobile] = useState('');
+  const [email, setEmail] = useState('');
+  const [origin, setOrigin] = useState('');
+  const [destination, setDestination] = useState('');
+  const [purpose, setPurpose] = useState('');
+  const [guestsCount, setGuestsCount] = useState('1');
+  const [advanceAmount, setAdvanceAmount] = useState('');
+  const [tariff, setTariff] = useState('');
+
+  useEffect(() => {
+    if (isOpen && room) {
+      if (room.reservationDetails) {
+        setName(room.reservationDetails.name || '');
+        setMobile(room.reservationDetails.mobile || '');
+      } else {
+        setName('');
+        setMobile('');
+        setEmail('');
+        setOrigin('');
+        setDestination('');
+        setPurpose('');
+        setGuestsCount('1');
+        setAdvanceAmount('');
+        setTariff(room.tariff ? String(room.tariff) : '');
+      }
+    }
+  }, [isOpen, room]);
+
+  const { t } = useLanguage();
+
+  const handleSubmit = () => {
+    onSubmit({
+      name,
+      mobile,
+      email,
+      origin,
+      destination,
+      purpose,
+      guestsCount: parseInt(guestsCount) || 1,
+      advanceAmount: parseFloat(advanceAmount) || 0,
+      tariff: parseFloat(tariff) || 0,
+      checkInTime: new Date(),
+    });
+    onOpenChange(false);
+  };
+
+  if (!room) return null;
+
+  return (
+    <Dialog open={isOpen} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Guest Check-In - Room {room.id}</DialogTitle>
+          <DialogDescription>
+            Enter guest details to check them in.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid grid-cols-2 gap-6 py-4">
+          <div className="space-y-2">
+            <Label htmlFor="checkin-name">Full Name</Label>
+            <Input id="checkin-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Full Name" />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="checkin-mobile">Phone Number</Label>
+            <Input id="checkin-mobile" value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="Phone Number" />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="checkin-email">Email Address</Label>
+            <Input id="checkin-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email (Optional)" />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="checkin-purpose">Purpose of Visit</Label>
+            <Input id="checkin-purpose" value={purpose} onChange={(e) => setPurpose(e.target.value)} placeholder="Business / Leisure / etc." />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="checkin-origin">Coming From</Label>
+            <Input id="checkin-origin" value={origin} onChange={(e) => setOrigin(e.target.value)} placeholder="City / State" />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="checkin-dest">Going To</Label>
+            <Input id="checkin-dest" value={destination} onChange={(e) => setDestination(e.target.value)} placeholder="City / State" />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="checkin-guests">Number of Guests</Label>
+            <div className="relative">
+              <Users className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input id="checkin-guests" type="number" value={guestsCount} onChange={(e) => setGuestsCount(e.target.value)} min="1" className="pl-9" />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="checkin-advance">Advance Payment</Label>
+            <div className="relative">
+              <CreditCard className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input id="checkin-advance" type="number" value={advanceAmount} onChange={(e) => setAdvanceAmount(e.target.value)} placeholder="Advance" className="pl-9" />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="checkin-tariff">Room Tariff (Per Day)</Label>
+            <div className="relative">
+              <span className="absolute left-3 top-2.5 text-muted-foreground text-sm font-bold">Rs.</span>
+              <Input id="checkin-tariff" type="number" value={tariff} onChange={(e) => setTariff(e.target.value)} placeholder="Tariff" className="pl-10" />
+            </div>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button onClick={handleSubmit} disabled={!name} className="bg-emerald-600 hover:bg-emerald-700 text-white">
+            <UserCheck className="mr-2 h-4 w-4" /> Check In Guest
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 function CancelReservationDialog({
@@ -163,7 +292,7 @@ function CancelReservationDialog({
     if (!selectedTableToCancel) {
       toast({
         variant: 'destructive',
-        title: 'No Table Selected',
+        title: 'No Room Selected',
         description: 'Please select a reservation to cancel.',
       });
       return;
@@ -174,7 +303,7 @@ function CancelReservationDialog({
 
     toast({
       title: 'Reservation Cancelled',
-      description: `The reservation for Table ${tableId} has been cancelled.`,
+      description: `The reservation for Room ${tableId} has been cancelled.`,
     });
 
     setSelectedTableToCancel('');
@@ -185,27 +314,27 @@ function CancelReservationDialog({
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t('Cancel a Reservation')}</DialogTitle>
+          <DialogTitle>{t('Cancel Reservation')}</DialogTitle>
           <DialogDescription>
-            {t('Select a reserved table to cancel its booking.')}
+            {t('Select a reserved room to cancel its booking.')}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-4">
           <Label htmlFor="cancel-reservation-select">Select Reservation</Label>
           <Select value={selectedTableToCancel} onValueChange={setSelectedTableToCancel}>
             <SelectTrigger id="cancel-reservation-select">
-              <SelectValue placeholder="Select a reserved table..." />
+              <SelectValue placeholder="Select a booked room..." />
             </SelectTrigger>
             <SelectContent>
               {reservedTables.length > 0 ? (
                 reservedTables.map(table => (
                   <SelectItem key={table.id} value={String(table.id)}>
-                    Table {table.id} - {table.reservationDetails?.name} at {table.reservationDetails?.time}
+                    Room {table.id} - {table.reservationDetails?.name} at {table.reservationDetails?.time}
                   </SelectItem>
                 ))
               ) : (
                 <div className="px-2 py-4 text-center text-sm text-muted-foreground">
-                  No tables are currently reserved.
+                  No rooms are currently reserved.
                 </div>
               )}
             </SelectContent>
@@ -231,17 +360,19 @@ function EditTableDetailsDialog({
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   tables: TableType[];
-  onSave: (tableId: number, details: { name: string, seats: number }) => void;
+  onSave: (tableId: number, details: { name: string, seats: number, tariff: number }) => void;
 }) {
   const [selectedTableId, setSelectedTableId] = useState('');
   const [name, setName] = useState('');
   const [seats, setSeats] = useState('');
+  const [tariff, setTariff] = useState('');
 
   useEffect(() => {
     if (isOpen) {
       setSelectedTableId('');
       setName('');
       setSeats('');
+      setTariff('');
     }
   }, [isOpen]);
 
@@ -251,13 +382,18 @@ function EditTableDetailsDialog({
       if (table) {
         setName(table.name || '');
         setSeats(table.seats ? String(table.seats) : '');
+        setTariff(table.tariff ? String(table.tariff) : '');
       }
     }
   }, [selectedTableId, tables]);
 
   const handleSave = () => {
     if (selectedTableId) {
-      onSave(Number(selectedTableId), { name, seats: Number(seats) || 0 });
+      onSave(Number(selectedTableId), {
+        name,
+        seats: Number(seats) || 0,
+        tariff: Number(tariff) || 0
+      });
       onOpenChange(false);
     }
   };
@@ -266,22 +402,22 @@ function EditTableDetailsDialog({
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Edit Table Details</DialogTitle>
+          <DialogTitle>Edit Room Details</DialogTitle>
           <DialogDescription>
-            Select a table to set a custom name and seat count.
+            Select a room to set a custom name and occupant count.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-4">
           <div className="space-y-2">
-            <Label htmlFor="table-select">Select Table</Label>
+            <Label htmlFor="table-select">Select Room</Label>
             <Select value={selectedTableId} onValueChange={setSelectedTableId}>
               <SelectTrigger id="table-select">
-                <SelectValue placeholder="Select a table..." />
+                <SelectValue placeholder="Select a room..." />
               </SelectTrigger>
               <SelectContent>
                 {tables.map(table => (
                   <SelectItem key={table.id} value={String(table.id)}>
-                    Table {table.id} {table.name ? `(${table.name})` : ''}
+                    Room {table.id} {table.name ? `(${table.name})` : ''}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -290,23 +426,37 @@ function EditTableDetailsDialog({
           {selectedTableId && (
             <>
               <div className="space-y-2">
-                <Label htmlFor="table-name">Table Name (Optional)</Label>
+                <Label htmlFor="table-name">Room Name (Optional)</Label>
                 <Input
                   id="table-name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g., Window Seat, Couple's Corner"
+                  placeholder="e.g., Honeymoon Suite, Deluxe"
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="table-seats">Number of Seats (Optional)</Label>
+                <Label htmlFor="table-seats">Max Occupancy (Optional)</Label>
                 <Input
                   id="table-seats"
                   type="number"
                   value={seats}
                   onChange={(e) => setSeats(e.target.value)}
-                  placeholder="e.g., 4"
+                  placeholder="e.g., 2"
                 />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="table-tariff">Default Room Tariff (Daily)</Label>
+                <div className="relative">
+                  <span className="absolute left-3 top-2.5 text-muted-foreground text-sm font-bold">Rs.</span>
+                  <Input
+                    id="table-tariff"
+                    type="number"
+                    value={tariff}
+                    onChange={(e) => setTariff(e.target.value)}
+                    placeholder="e.g., 2500"
+                    className="pl-10"
+                  />
+                </div>
               </div>
             </>
           )}
@@ -337,6 +487,13 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
   const [isEditDetailsDialogOpen, setIsEditDetailsDialogOpen] = useState(false);
   const [tableForQr, setTableForQr] = useState<TableType | null>(null);
   const [isQrDialogOpen, setIsQrDialogOpen] = useState(false);
+  const [isCheckInDialogOpen, setIsCheckInDialogOpen] = useState(false);
+  const [checkInRoom, setCheckInRoom] = useState<TableType | null>(null);
+  const [isLostAndFoundOpen, setIsLostAndFoundOpen] = useState(false);
+  const [performanceTimeframe, setPerformanceTimeframe] = useState<'today' | 'week' | 'month'>('today');
+
+  const [newRoomId, setNewRoomId] = useState('');
+  const [newRoomName, setNewRoomName] = useState('');
 
   const [reservationName, setReservationName] = useState('');
   const [reservationSalutation, setReservationSalutation] = useState('Mr.');
@@ -362,27 +519,41 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
   const reservedTables = useMemo(() => tables.filter(t => t.status === 'Reserved'), [tables]);
 
   const tablePerformanceData = useMemo(() => {
-    const todaysBills = billHistory.filter(bill => {
+    const now = new Date();
+    const filteredBills = billHistory.filter(bill => {
       if (!bill.timestamp) return false;
-      return isSameDay(new Date(bill.timestamp), new Date());
+      const billDate = new Date(bill.timestamp);
+      if (performanceTimeframe === 'today') {
+        return isSameDay(billDate, now);
+      } else if (performanceTimeframe === 'week') {
+        const weekStart = startOfWeek(now, { weekStartsOn: 1 }); // Start from Monday
+        return isAfter(billDate, weekStart) || isSameDay(billDate, weekStart);
+      } else if (performanceTimeframe === 'month') {
+        const monthStart = startOfMonth(now);
+        return isAfter(billDate, monthStart) || isSameDay(billDate, monthStart);
+      }
+      return false;
     });
 
     return tables.map(table => {
-      const billsForTable = todaysBills.filter(bill => String(bill.tableId) === String(table.id));
+      const billsForTable = filteredBills.filter(bill => String(bill.tableId) === String(table.id));
       const turnover = billsForTable.length;
       const revenue = billsForTable.reduce((sum, bill) => sum + bill.total, 0);
 
       const avgDuration = turnover > 0 ? billsForTable.reduce((sum, bill) => {
         const start = bill.createdAt;
         const end = bill.completedAt;
-        return sum + (end.getTime() - start.getTime());
+        if (start && end) {
+          return sum + (new Date(end).getTime() - new Date(start).getTime());
+        }
+        return sum;
       }, 0) / turnover / 60000 : 0;
 
       const aov = turnover > 0 ? revenue / turnover : 0;
 
       return { id: table.id, turnover, revenue, avgDuration, aov, bills: billsForTable };
     });
-  }, [tables, billHistory]);
+  }, [tables, billHistory, performanceTimeframe]);
 
   const handleTableClick = (table: TableType) => {
     if (selectedTables.length > 0) {
@@ -398,6 +569,58 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
       setReservedTableAction(table);
     } else {
       updateTableStatus([table.id], 'Available', undefined);
+    }
+  };
+
+  const handleOpenCheckIn = (room: TableType) => {
+    setCheckInRoom(room);
+    setIsCheckInDialogOpen(true);
+    setAvailableTableAction(null); // Close the quick action modal
+  };
+
+  const onCheckInSubmit = (guestDetails: NonNullable<TableType['currentGuest']>) => {
+    if (checkInRoom) {
+      const tableId = checkInRoom.id;
+      // Start an order/stay session for the room
+      const allOrderIds = [
+        ...orders.map(o => parseInt(o.id)).filter(id => !isNaN(id)),
+        ...billHistory.map(b => parseInt(b.id)).filter(id => !isNaN(id)),
+      ];
+      const maxId = Math.max(0, ...allOrderIds);
+      const newId = (maxId + 1).toString();
+      const newOrder: Order = {
+        id: newId,
+        items: [],
+        tableId: tableId,
+        status: 'In Preparation',
+        orderType: 'Dine-In',
+        createdAt: new Date(),
+      };
+      onOrderCreated(newOrder);
+
+      // Add to customers db if new
+      const existingCustomer = customers.find(c => c.phone === guestDetails.mobile);
+      if (guestDetails.mobile && !existingCustomer) {
+        const newCustomer: Customer = {
+          id: guestDetails.mobile,
+          name: guestDetails.name,
+          phone: guestDetails.mobile,
+          email: guestDetails.email,
+          address: guestDetails.origin,
+          firstSeen: new Date(),
+          lastSeen: new Date(),
+          totalVisits: 1,
+          totalSpent: guestDetails.advanceAmount || 0,
+          isDeleted: false,
+        };
+        setCustomers([...customers, newCustomer]);
+      }
+
+      updateTableStatus([tableId], 'Occupied', undefined, guestDetails);
+      toast({
+        title: 'Guest Checked In',
+        description: `Room ${tableId} checked in for ${guestDetails.name}.`,
+      });
     }
   };
 
@@ -510,7 +733,7 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
       toast({
         variant: 'destructive',
         title: 'No Active Order',
-        description: 'There is no active order for this table to print a bill.',
+        description: 'There is no active order for this room to print a bill.',
       });
     }
   };
@@ -560,7 +783,7 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
       toast({
         variant: 'destructive',
         title: 'Missing Information',
-        description: 'Please provide guest name, a valid arrival time, and select a table.',
+        description: 'Please provide guest name, a valid arrival time, and select a room.',
       });
       return;
     }
@@ -593,13 +816,13 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
       setCustomers([...customers, newCustomer]);
       toast({
         title: 'Customer Added',
-        description: `${fullName} has been added to the customer database.`,
+        description: `${fullName} has been added to the guest database.`,
       });
     }
 
     toast({
-      title: 'Table Reserved!',
-      description: `Table ${reservationTableId} is now reserved for ${fullName}.`,
+      title: 'Room Booked!',
+      description: `Room ${reservationTableId} is now booked for ${fullName}.`,
     });
 
     setReservationName('');
@@ -617,13 +840,17 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
         <CardHeader>
           <div className="flex justify-between items-center gap-4 flex-wrap mb-4">
             <div>
-              <CardTitle>{t('Table Management')}</CardTitle>
-              <CardDescription>{t('Oversee and manage all tables in your restaurant.')}</CardDescription>
+              <CardTitle>{t('Room Management')}</CardTitle>
+              <CardDescription>{t('Oversee and manage all hotel rooms, housekeeping, and reservations.')}</CardDescription>
             </div>
             <div className="flex items-center gap-4">
               <Button variant="secondary" className='bg-orange-500 hover:bg-orange-600 text-white' onClick={() => setIsLayoutManagerOpen(true)}>
                 <LayoutTemplate className="mr-2 h-4 w-4" />
-                <span>{t('Manage Tables')}</span>
+                <span>{t('Manage Rooms')}</span>
+              </Button>
+              <Button variant="outline" className='border-amber-500 text-amber-600 hover:bg-amber-50' onClick={() => setIsLostAndFoundOpen(true)}>
+                <Backpack className="mr-2 h-4 w-4" />
+                <span>{t('Lost & Found')}</span>
               </Button>
               {selectedTables.length > 0 && (
                 <div className="flex items-center space-x-2">
@@ -662,171 +889,124 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
                   )}
                 >
                   <Icon className="mr-2 h-4 w-4" />
-                  {status} ({tables.filter(t => t.status === status).length})
+                  {status === 'Available' ? 'Vacant' : status === 'Reserved' ? 'Booked' : status} ({tables.filter(t => t.status === status).length})
                 </Button>
               );
             })}
           </div>
         </CardHeader>
-        <CardContent className="pt-6">
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-8 xl:grid-cols-10 gap-4">
-            {filteredTables.map(table => {
-              const Icon = statusIcons[table.status];
-              const turnover = occupancyCount[table.id] || 0;
-              const order = orders.find(o => o.tableId === table.id && o.status === 'In Preparation');
-              const elapsedTimeString = order?.createdAt ? formatDistanceToNowStrict(new Date(order.createdAt)) : null;
 
-              let displayTime = elapsedTimeString;
-              if (elapsedTimeString) {
-                const timeParts = elapsedTimeString.split(" ");
-                if (timeParts.includes("seconds") || timeParts.includes("second")) {
-                  displayTime = `${String(timeParts[0]).padStart(2, '0')} seconds`;
-                } else if (timeParts.includes("minutes") || timeParts.includes("minute")) {
-                  displayTime = `${timeParts[0]} ${timeParts[1]}`;
-                }
-              }
+
+        <CardContent className="pt-6">
+          {selectedTables.length > 0 && (
+            <div className="flex flex-wrap gap-4 items-center mb-6 animate-in fade-in slide-in-from-left-2">
+              <span className="text-xs text-muted-foreground mr-1">{selectedTables.length} selected</span>
+              <Button size="sm" variant="outline" className="h-7 text-xs border-emerald-200 text-emerald-700 bg-emerald-50 hover:bg-emerald-100" onClick={() => handleBulkUpdate('Available')}>
+                Mark Available
+              </Button>
+              <Button size="sm" variant="outline" className="h-7 text-xs border-blue-200 text-blue-700 bg-blue-50 hover:bg-blue-100" onClick={() => handleBulkUpdate('Cleaning')}>
+                Mark Cleaning
+              </Button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+            {filteredTables.map((table) => {
+              const isSelected = selectedTables.includes(table.id);
 
               return (
                 <div
                   key={table.id}
-                  className={cn(
-                    'group aspect-square rounded-lg flex flex-col items-center justify-center cursor-pointer transition-all duration-300 shadow-lg hover:shadow-2xl relative border-2 p-1 hover:scale-110 hover:z-10',
-                    getDynamicColor(table.status),
-                    selectedTables.includes(table.id) && 'ring-4 ring-offset-2 ring-primary border-primary',
-                    !selectedTables.includes(table.id) && 'border-black/50',
-                    hoveredStatus === table.status && 'scale-110 z-10'
-                  )}
                   onClick={() => handleTableClick(table)}
                   onDoubleClick={() => handleDoubleClick(table)}
+                  className={cn(
+                    "relative group flex flex-col justify-between p-4 rounded-2xl transition-all duration-300 cursor-pointer overflow-hidden border-2",
+                    table.status === 'Available' ? "bg-gradient-to-br from-emerald-500 to-teal-600 text-white border-emerald-400/50 shadow-lg shadow-emerald-500/20" :
+                      table.status === 'Occupied' ? "bg-gradient-to-br from-rose-500 to-pink-600 text-white border-rose-400/50 shadow-lg shadow-rose-500/20" :
+                        table.status === 'Reserved' ? "bg-gradient-to-br from-amber-500 to-orange-600 text-white border-amber-400/50 shadow-lg shadow-amber-500/20" :
+                          "bg-gradient-to-br from-blue-500 to-indigo-600 text-white border-blue-400/50 shadow-lg shadow-blue-500/20",
+                    isSelected ? "ring-4 ring-white/50 scale-105 z-10" : "hover:scale-[1.02]",
+                    "h-44"
+                  )}
                 >
-                  <div className="absolute top-1 left-1 flex flex-col gap-1">
-                    {table.status === 'Occupied' && (
+                  {/* Glass effect background */}
+                  <div className="absolute inset-0 bg-white/5 opacity-0 group-hover:opacity-100 transition-opacity" />
+
+                  <div className="flex justify-between items-start relative z-10">
+                    <div className="flex flex-col">
+                      <span className="font-black text-2xl font-mono tracking-tighter drop-shadow-sm">
+                        {table.id}
+                      </span>
+                      <Badge variant="secondary" className="bg-white/20 text-white border-none text-[10px] h-4 px-1 w-fit mt-1">
+                        {t(table.status)}
+                      </Badge>
+                    </div>
+                    <div className="flex gap-1">
                       <Button
-                        variant="secondary"
                         size="icon"
-                        className="h-7 w-7 bg-white/30 hover:bg-white/50"
-                        onClick={(e) => handleOpenPrintDialog(e, table)}
+                        variant="ghost"
+                        className="h-8 w-8 rounded-full bg-white/10 hover:bg-white/30 text-white border-none"
+                        onClick={(e) => handleOpenQrDialog(e, table)}
                       >
-                        <Printer className="h-4 w-4 text-black" />
+                        <QrCode size={16} />
                       </Button>
-                    )}
-                    <Button
-                      variant="secondary"
-                      size="icon"
-                      className="h-7 w-7 bg-white/30 hover:bg-white/50"
-                      onClick={(e) => handleOpenQrDialog(e, table)}
-                    >
-                      <QrCode className="h-4 w-4 text-black" />
-                    </Button>
-                    {table.status === 'Reserved' && (
-                      <>
-                        <Button variant="secondary" size="icon" className="h-7 w-7 bg-green-500 hover:bg-green-600" onClick={(e) => {
-                          e.stopPropagation();
-                          const allOrderIds = [...orders.map(o => parseInt(o.id)).filter(id => !isNaN(id)), ...billHistory.map(b => parseInt(b.id)).filter(id => !isNaN(id))];
-                          const maxId = Math.max(0, ...allOrderIds);
-                          const newId = (maxId + 1).toString();
-                          const newOrder: Order = { id: newId, items: [], tableId: table.id, status: 'In Preparation', orderType: 'Dine-In', createdAt: new Date() };
-                          onOrderCreated(newOrder);
-                          updateTableStatus([table.id], 'Occupied');
-                        }}>
-                          <UserCheck className="h-4 w-4 text-white" />
+                      {table.status === 'Occupied' && (
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 rounded-full bg-white/10 hover:bg-white/30 text-white border-none"
+                          onClick={(e) => handleOpenPrintDialog(e, table)}
+                        >
+                          <Printer size={16} />
                         </Button>
-                        <Button variant="secondary" size="icon" className="h-7 w-7 bg-red-500 hover:bg-red-600" onClick={(e) => { e.stopPropagation(); updateTableStatus([table.id], 'Available', undefined); }}>
-                          <BookmarkX className="h-4 w-4 text-white" />
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                  {showOccupancy && turnover > 0 &&
-                    <div className="absolute bottom-1 left-1 flex items-center gap-1 bg-black/50 text-white text-xs font-bold p-1 rounded-md">
-                      <Repeat className="h-3 w-3" />
-                      <span>{turnover}</span>
+                      )}
                     </div>
-                  }
-                  <div className={cn("absolute top-1 right-1 transition-opacity", (selectedTables.length > 0 || table.status === 'Reserved' || hoveredStatus) ? "opacity-100" : "opacity-0 group-hover:opacity-100")}>
-                    <Checkbox
-                      className="bg-white/50 border-gray-500 data-[state=checked]:bg-primary"
-                      checked={selectedTables.includes(table.id)}
-                      onCheckedChange={(checked) => handleCheckboxChange(table.id, Boolean(checked))}
-                      onClick={(e) => e.stopPropagation()}
-                    />
                   </div>
-                  <div className="text-center">
-                    <span className={cn("text-6xl font-bold", table.status === 'Available' || table.status === 'Occupied' ? 'text-white' : 'text-black')}>{table.id}</span>
-                    <div className="flex items-center justify-center gap-1">
-                      {React.createElement(Icon, { className: cn("h-4 w-4", table.status === 'Available' || table.status === 'Occupied' ? 'text-white' : 'text-black') })}
-                      <span className={cn("text-base font-semibold leading-tight", table.status === 'Available' || table.status === 'Occupied' ? 'text-white' : 'text-black')}>{table.status}</span>
-                    </div>
-                    {table.name && <div className="text-xs font-bold text-white mt-1 max-w-full truncate">{table.name}</div>}
-                    {table.seats && <div className="text-xs text-white flex items-center justify-center gap-1"><Armchair className="h-3 w-3" /> {table.seats}</div>}
-                    {table.status === 'Occupied' && displayTime && (
-                      <div className="text-xs text-white font-bold bg-black/50 rounded-full px-2 py-0.5 mt-1">
-                        {displayTime}
+
+                  <div className="flex-1 flex flex-col justify-end mt-2 relative z-10">
+                    {table.status === 'Occupied' && table.currentGuest ? (
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-bold truncate leading-none">{table.currentGuest.name}</p>
+                        <div className="flex items-center justify-between text-[10px] opacity-90 pt-1">
+                          <span className="flex items-center gap-1 font-medium"><Users size={10} /> {table.currentGuest.guestsCount}</span>
+                          {table.currentGuest.checkInTime && (
+                            <span className="flex items-center gap-1 font-medium"><Clock size={10} /> {formatDistanceToNow(new Date(table.currentGuest.checkInTime))}</span>
+                          )}
+                        </div>
                       </div>
-                    )}
-                    {table.status === 'Reserved' && table.reservationDetails && (
-                      <div className="text-xs text-black font-bold mt-1 max-w-full truncate px-1">
-                        <p>{table.reservationDetails.time}</p>
-                        <p>for {table.reservationDetails.name}</p>
+                    ) : table.status === 'Reserved' && table.reservationDetails ? (
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-bold truncate leading-none">{table.reservationDetails.name}</p>
+                        <p className="text-[10px] flex items-center gap-1 opacity-90 font-medium">
+                          <Bookmark size={10} /> {table.reservationDetails.time}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="opacity-80">
+                        <p className="text-xs font-semibold">{table.name || 'Standard Room'}</p>
+                        <p className="text-[10px] uppercase tracking-wider font-bold mt-1 opacity-60">Ready for Check-in</p>
                       </div>
                     )}
                   </div>
                 </div>
-              )
+              );
             })}
-            {filteredTables.length === 0 && (
-              <div className="col-span-full text-center text-muted-foreground py-16">
-                {t('No tables with status')} "{filter}".
-              </div>
-            )}
           </div>
+          {filteredTables.length === 0 && (
+            <div className="flex flex-col items-center justify-center py-16 text-muted-foreground bg-muted/10 rounded-xl border border-dashed">
+              <Armchair className="h-10 w-10 mb-2 opacity-20" />
+              <p className="text-sm">No rooms found with status "{filter}".</p>
+            </div>
+          )}
         </CardContent>
       </Card>
 
       <div className="grid grid-cols-1 lg:grid-cols-10 gap-6 mt-6">
-        <Card className="lg:col-span-7">
-          <CardHeader>
-            <CardTitle>Table Performance (Today)</CardTitle>
-            <CardDescription>Review daily turnover, revenue, and occupancy duration for each table.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="max-h-[60vh] overflow-y-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('Table')} No.</TableHead>
-                    <TableHead>{t('Turnover')}</TableHead>
-                    <TableHead>{t('Total Revenue')}</TableHead>
-                    <TableHead>{t('Avg. Order Value')}</TableHead>
-                    <TableHead>{t('Avg. Duration')}</TableHead>
-                    <TableHead className="text-right">{t('Actions')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {tablePerformanceData.map(p => (
-                    <TableRow key={p.id}>
-                      <TableCell className="font-bold text-lg">{p.id}</TableCell>
-                      <TableCell className="font-semibold">{p.turnover}</TableCell>
-                      <TableCell className="font-semibold text-green-600">Rs.{p.revenue.toFixed(2)}</TableCell>
-                      <TableCell className="font-semibold">Rs.{p.aov.toFixed(2)}</TableCell>
-                      <TableCell className="font-semibold">{p.avgDuration > 0 ? `${p.avgDuration.toFixed(0)} min` : 'N/A'}</TableCell>
-                      <TableCell className="text-right">
-                        <Button variant="outline" size="sm" onClick={() => openBillsDialog(p.bills)} disabled={p.bills.length === 0}>
-                          <Eye className="mr-2 h-4 w-4" /> View Bills
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          </CardContent>
-        </Card>
         <div className="lg:col-span-3 flex flex-col gap-6">
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2"><BookMarked /> Reserve a Table</CardTitle>
-              <CardDescription>Book a table for a future date or time.</CardDescription>
+              <CardTitle className="flex items-center gap-2"><BookMarked /> Book a Room</CardTitle>
+              <CardDescription>Book a room for a future date or time.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-4 items-end">
@@ -878,28 +1058,28 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
                   </div>
                 </div>
                 <div className="space-y-2 col-span-2">
-                  <Label htmlFor="table-no">Table No.</Label>
+                  <Label>Room Selection</Label>
                   <Select value={reservationTableId} onValueChange={setReservationTableId}>
-                    <SelectTrigger id="table-no">
-                      <SelectValue placeholder="Select Table" />
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select a Room" />
                     </SelectTrigger>
                     <SelectContent>
                       {availableTables.map(table => (
                         <SelectItem key={table.id} value={String(table.id)}>
-                          Table {table.id}
+                          Room {table.id}
                         </SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </div>
               </div>
-              <Button className="w-full" onClick={handleReserveTable}>Reserve Table</Button>
-              <Button variant="destructive" className="w-full" onClick={() => setIsCancelReservationDialogOpen(true)}>Cancel Reservation</Button>
+              <Button className="w-full" onClick={handleReserveTable}>Book Room</Button>
+              <Button variant="destructive" className="w-full" onClick={() => setIsCancelReservationDialogOpen(true)}>Cancel Booking</Button>
             </CardContent>
           </Card>
           <Card>
             <CardHeader>
-              <CardTitle>Current Reservations</CardTitle>
+              <CardTitle>Current Bookings</CardTitle>
               <CardDescription>A list of upcoming bookings.</CardDescription>
             </CardHeader>
             <CardContent>
@@ -907,44 +1087,200 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
                 {reservedTables.length > 0 ? reservedTables.map(table => (
                   <div key={table.id} className="p-3 rounded-lg border bg-muted/50 flex justify-between items-center">
                     <div>
-                      <p className="font-bold">Table {table.id}</p>
+                      <p className="font-bold">Room {table.id}</p>
                       <p className="text-sm text-muted-foreground">{table.reservationDetails?.name}</p>
                     </div>
                     <p className="font-semibold">{table.reservationDetails?.time}</p>
                   </div>
                 )) : (
-                  <p className="text-center text-muted-foreground py-8">No tables are currently reserved.</p>
+                  <p className="text-center text-muted-foreground py-8">No rooms are currently reserved.</p>
                 )}
               </div>
             </CardContent>
           </Card>
         </div>
+        <Card className="lg:col-span-7">
+          <CardHeader className="flex flex-row items-center justify-between">
+            <div>
+              <CardTitle>Guest Details (Check-In / Check-Out)</CardTitle>
+              <CardDescription>Manage currently occupied and reserved rooms.</CardDescription>
+            </div>
+            <Dialog>
+              <DialogTrigger asChild>
+                <Button variant="outline">
+                  <LayoutTemplate className="mr-2 h-4 w-4" /> Room Performance
+                </Button>
+              </DialogTrigger>
+              <DialogContent className="max-w-4xl">
+                <DialogHeader>
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div>
+                      <DialogTitle>Room Performance ({performanceTimeframe === 'today' ? 'Today' : performanceTimeframe === 'week' ? 'This Week' : 'This Month'})</DialogTitle>
+                      <DialogDescription>
+                        {performanceTimeframe === 'today' ? 'Daily' : performanceTimeframe === 'week' ? 'Weekly' : 'Monthly'} turnover and revenue metrics.
+                      </DialogDescription>
+                    </div>
+                    <div className="flex bg-muted p-1 rounded-lg border">
+                      {(['today', 'week', 'month'] as const).map((tf) => (
+                        <Button
+                          key={tf}
+                          size="sm"
+                          variant={performanceTimeframe === tf ? 'secondary' : 'ghost'}
+                          className={cn("text-xs h-7 px-4", performanceTimeframe === tf && "bg-background shadow-sm")}
+                          onClick={() => setPerformanceTimeframe(tf)}
+                        >
+                          {tf.charAt(0).toUpperCase() + tf.slice(1)}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                </DialogHeader>
+                <div className="max-h-[60vh] overflow-y-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>{t('Room')} No.</TableHead>
+                        <TableHead>{t('Turnover')}</TableHead>
+                        <TableHead>{t('Total Revenue')}</TableHead>
+                        <TableHead>{t('Avg. Order Value')}</TableHead>
+                        <TableHead>{t('Avg. Duration')}</TableHead>
+                        <TableHead className="text-right">{t('Actions')}</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {tablePerformanceData.map(p => (
+                        <TableRow key={p.id}>
+                          <TableCell className="font-bold text-lg">{p.id}</TableCell>
+                          <TableCell className="font-semibold">{p.turnover}</TableCell>
+                          <TableCell className="font-semibold text-green-600">Rs.{p.revenue.toFixed(2)}</TableCell>
+                          <TableCell className="font-semibold">Rs.{p.aov.toFixed(2)}</TableCell>
+                          <TableCell className="font-semibold">{p.avgDuration > 0 ? `${p.avgDuration.toFixed(0)} min` : 'N/A'}</TableCell>
+                          <TableCell className="text-right">
+                            <Button variant="outline" size="sm" onClick={() => openBillsDialog(p.bills)} disabled={p.bills.length === 0}>
+                              <Eye className="mr-2 h-4 w-4" /> View Bills
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </DialogContent>
+            </Dialog>
+          </CardHeader>
+          <CardContent>
+            <div className="max-h-[60vh] overflow-y-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Room</TableHead>
+                    <TableHead>Guest Name</TableHead>
+                    <TableHead>Mobile</TableHead>
+                    <TableHead>Origin / Dest.</TableHead>
+                    <TableHead>Check-In Time</TableHead>
+                    <TableHead className="text-right">Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {tables.filter(t => t.status === 'Occupied' || t.status === 'Reserved').length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center text-muted-foreground py-8">
+                        No active guests or check-ins found.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  {tables.filter(t => t.status === 'Occupied').map(room => (
+                    <TableRow key={room.id}>
+                      <TableCell className="font-bold"><Badge variant="outline" className="bg-rose-100 text-rose-700 border-rose-200">Room {room.id}</Badge></TableCell>
+                      <TableCell className="font-medium">{room.currentGuest?.name || 'Unknown'}</TableCell>
+                      <TableCell>{room.currentGuest?.mobile || '-'}</TableCell>
+                      <TableCell className="text-xs">
+                        <div className="flex flex-col">
+                          <span>From: {room.currentGuest?.origin || '-'}</span>
+                          <span>To: {room.currentGuest?.destination || '-'}</span>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        {room.currentGuest?.checkInTime ? formatDistanceToNow(new Date(room.currentGuest.checkInTime), { addSuffix: true }) : '-'}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button size="sm" className="bg-rose-500 hover:bg-rose-600 text-white" onClick={() => setOccupiedTableAction(room)}>
+                          Check Out
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {tables.filter(t => t.status === 'Reserved').map(room => (
+                    <TableRow key={room.id}>
+                      <TableCell className="font-bold"><Badge variant="outline" className="bg-amber-100 text-amber-700 border-amber-200">Room {room.id}</Badge></TableCell>
+                      <TableCell className="font-medium">{room.reservationDetails?.name}</TableCell>
+                      <TableCell>{room.reservationDetails?.mobile || '-'}</TableCell>
+                      <TableCell className="text-xs text-muted-foreground">Reserved (Not Checked In)</TableCell>
+                      <TableCell>{room.reservationDetails?.time}</TableCell>
+                      <TableCell className="text-right">
+                        <Button size="sm" className="bg-emerald-500 hover:bg-emerald-600 text-white" onClick={() => handleOpenCheckIn(room)}>
+                          Check In
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
       </div>
 
       <Dialog open={isLayoutManagerOpen} onOpenChange={setIsLayoutManagerOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Manage Tables</DialogTitle>
+            <DialogTitle>Manage Rooms</DialogTitle>
             <DialogDescription>
-              Add or remove tables and manage display settings.
+              Add new rooms or manage display settings.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="grid grid-cols-2 gap-4">
-              <Button variant="outline" onClick={addTable}>
-                <PlusCircle className="mr-2 h-4 w-4" /> Add a New Table
+          <div className="space-y-6 py-4">
+
+            <div className="space-y-4 border rounded-lg p-3">
+              <h4 className="font-medium text-sm">Add New Room</h4>
+              <div className="grid grid-cols-2 gap-2">
+                <Input
+                  placeholder="Room No. (e.g. 101)"
+                  value={newRoomId}
+                  onChange={(e) => setNewRoomId(e.target.value)}
+                  type="number"
+                />
+                <Input
+                  placeholder="Name (e.g. Suite)"
+                  value={newRoomName}
+                  onChange={(e) => setNewRoomName(e.target.value)}
+                />
+              </div>
+              <Button className="w-full" onClick={() => {
+                if (newRoomId) {
+                  addTable({ id: parseInt(newRoomId), name: newRoomName || `Room ${newRoomId}` });
+                  setNewRoomId('');
+                  setNewRoomName('');
+                } else {
+                  toast({ variant: 'destructive', title: "Error", description: "Please enter a room number." });
+                }
+              }}>
+                <PlusCircle className="mr-2 h-4 w-4" /> Add Room
               </Button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
               <AlertDialog>
                 <AlertDialogTrigger asChild>
-                  <Button variant="destructive" disabled={tables.length === 0}>
-                    <Trash2 className="mr-2 h-4 w-4" /> Remove Table
+                  <Button variant="destructive" disabled={tables.length === 0} className="w-full">
+                    <Trash2 className="mr-2 h-4 w-4" /> Remove Last
                   </Button>
                 </AlertDialogTrigger>
                 <AlertDialogContent>
                   <AlertDialogHeader>
                     <AlertDialogTitle>Are you sure?</AlertDialogTitle>
                     <AlertDialogDescription>
-                      This will permanently remove the last table. This action cannot be undone.
+                      This will permanently remove the last room. This action cannot be undone.
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
@@ -953,47 +1289,55 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
                   </AlertDialogFooter>
                 </AlertDialogContent>
               </AlertDialog>
+
+              <Button variant="outline" className="w-full" onClick={() => setIsEditDetailsDialogOpen(true)}>
+                <Edit className="mr-2 h-4 w-4" /> Edit Details
+              </Button>
             </div>
-            <Button variant="outline" className="w-full" onClick={() => setIsEditDetailsDialogOpen(true)}>
-              <Edit className="mr-2 h-4 w-4" /> Edit Table Details
-            </Button>
-            <div className="flex items-center justify-between rounded-lg border p-3 shadow-sm">
-              <Label htmlFor="show-occupancy">Show Occupancy Counter</Label>
-              <Switch
-                id="show-occupancy"
-                checked={showOccupancy}
-                onCheckedChange={setShowOccupancy}
-              />
+
+            <Separator />
+
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="show-occupancy" className="text-sm cursor-pointer">Show Occupancy Counter</Label>
+                <Switch
+                  id="show-occupancy"
+                  checked={showOccupancy}
+                  onCheckedChange={setShowOccupancy}
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <Label htmlFor="show-table-details-pos" className="text-sm cursor-pointer">Show room details on main</Label>
+                <Switch
+                  id="show-table-details-pos"
+                  checked={showTableDetailsOnPOS}
+                  onCheckedChange={setShowTableDetailsOnPOS}
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <Label htmlFor="show-reservation-time-pos" className="text-sm cursor-pointer">Show reserved details on main</Label>
+                <Switch
+                  id="show-reservation-time-pos"
+                  checked={showReservationTimeOnPOS}
+                  onCheckedChange={setShowReservationTimeOnPOS}
+                />
+              </div>
             </div>
-            <div className="flex items-center justify-between rounded-lg border p-3 shadow-sm">
-              <Label htmlFor="show-table-details-pos">Show table details on main window</Label>
-              <Switch
-                id="show-table-details-pos"
-                checked={showTableDetailsOnPOS}
-                onCheckedChange={setShowTableDetailsOnPOS}
-              />
-            </div>
-            <div className="flex items-center justify-between rounded-lg border p-3 shadow-sm">
-              <Label htmlFor="show-reservation-time-pos">Show reserved table details on main window</Label>
-              <Switch
-                id="show-reservation-time-pos"
-                checked={showReservationTimeOnPOS}
-                onCheckedChange={setShowReservationTimeOnPOS}
-              />
-            </div>
+
           </div>
           <DialogFooter>
             <Button onClick={() => setIsLayoutManagerOpen(false)}>Done</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      );
 
       <Dialog open={!!selectedBill} onOpenChange={() => setSelectedBill(null)}>
         <DialogContent>
           {selectedBill && (
             <>
               <DialogHeader>
-                <DialogTitle>Bill for Table {selectedBill.tableId}</DialogTitle>
+                <DialogTitle>Bill for Room {selectedBill.tableId}</DialogTitle>
               </DialogHeader>
               <div className="py-4 font-mono max-h-96 overflow-y-auto">
                 <pre className="text-sm whitespace-pre-wrap bg-muted p-4 rounded-md">
@@ -1014,7 +1358,7 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
       <Dialog open={isBillHistoryDialogOpen} onOpenChange={setIsBillHistoryDialogOpen}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>
-            <DialogTitle>Bill History for Table {billsForDialog[0]?.tableId}</DialogTitle>
+            <DialogTitle>Bill History for Room {billsForDialog[0]?.tableId}</DialogTitle>
           </DialogHeader>
           <div className="max-h-[60vh] overflow-auto">
             <Table>
@@ -1047,7 +1391,7 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
       <Dialog open={!!reservedTableAction} onOpenChange={() => setReservedTableAction(null)}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>{t('Reservation for Table')} {reservedTableAction?.id}</DialogTitle>
+            <DialogTitle>{t('Reservation for Room')} {reservedTableAction?.id}</DialogTitle>
             <DialogDescription>
               {t('Guest')}: {reservedTableAction?.reservationDetails?.name || t('N/A')} {t('at')} {reservedTableAction?.reservationDetails?.time || t('N/A')}.
               <br />
@@ -1072,13 +1416,7 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
               className="w-full bg-orange-500 hover:bg-orange-600 text-white"
               onClick={() => {
                 if (reservedTableAction) {
-                  const tableId = reservedTableAction.id;
-                  const allOrderIds = [...orders.map(o => parseInt(o.id)).filter(id => !isNaN(id)), ...billHistory.map(b => parseInt(b.id)).filter(id => !isNaN(id))];
-                  const maxId = Math.max(0, ...allOrderIds);
-                  const newId = (maxId + 1).toString();
-                  const newOrder: Order = { id: newId, items: [], tableId: tableId, status: 'In Preparation', orderType: 'Dine-In', createdAt: new Date() };
-                  onOrderCreated(newOrder);
-                  updateTableStatus([tableId], 'Occupied');
+                  handleOpenCheckIn(reservedTableAction);
                   setReservedTableAction(null);
                 }
               }}
@@ -1093,11 +1431,24 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
       <Dialog open={!!occupiedTableAction} onOpenChange={() => setOccupiedTableAction(null)}>
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
-            <DialogTitle>{t('Table')} {occupiedTableAction?.id} {t('is Occupied')}</DialogTitle>
+            <DialogTitle>{t('Room')} {occupiedTableAction?.id} {t('is Occupied')}</DialogTitle>
             <DialogDescription>
-              {t('What would you like to do for this table?')}
+              {occupiedTableAction?.currentGuest ?
+                `Guest: ${occupiedTableAction.currentGuest.name} | Mobile: ${occupiedTableAction.currentGuest.mobile}` :
+                t('What would you like to do for this room?')
+              }
             </DialogDescription>
           </DialogHeader>
+          {/* Display Guest Details if Available */}
+          {occupiedTableAction?.currentGuest && (
+            <div className="bg-muted p-3 rounded-md text-sm space-y-1 mb-2">
+              <p><strong>Origin:</strong> {occupiedTableAction.currentGuest.origin}</p>
+              <p><strong>Destination:</strong> {occupiedTableAction.currentGuest.destination}</p>
+              <p><strong>Purpose:</strong> {occupiedTableAction.currentGuest.purpose}</p>
+              <p><strong>Advance:</strong> {currency}{occupiedTableAction.currentGuest.advanceAmount}</p>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-4">
             <Button variant="outline" className="w-full" onClick={(e) => {
               if (occupiedTableAction) {
@@ -1125,7 +1476,17 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
               }
               setOccupiedTableAction(null);
             }}>
-              <Check className="mr-2 h-4 w-4" /> {t('Go to Payment')}
+              <Check className="mr-2 h-4 w-4" /> {t('Check Out / Pay')}
+            </Button>
+            <Button variant="secondary" className="w-full" onClick={() => {
+              // Placeholder for Laundry Service
+              toast({ title: "Laundry Service", description: "Laundry/Dry Clean request initiated." });
+              setOccupiedTableAction(null);
+            }}>
+              <div className="flex items-center gap-2">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="lucide lucide-shirt"><path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z" /></svg>
+                {t('Laundry / Dry Clean')}
+              </div>
             </Button>
           </div>
         </DialogContent>
@@ -1134,37 +1495,20 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
       <Dialog open={!!availableTableAction} onOpenChange={() => setAvailableTableAction(null)}>
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
-            <DialogTitle>Table {availableTableAction?.id} {t('is Available')}</DialogTitle>
+            <DialogTitle>Room {availableTableAction?.id} {t('is Vacant')}</DialogTitle>
             <DialogDescription>{t('What would you like to do?')}</DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-4">
             <Button
               variant="outline"
-              className="w-full"
+              className="w-full bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700"
               onClick={() => {
                 if (availableTableAction) {
-                  const tableId = availableTableAction.id;
-                  const allOrderIds = [
-                    ...orders.map(o => parseInt(o.id)).filter(id => !isNaN(id)),
-                    ...billHistory.map(b => parseInt(b.id)).filter(id => !isNaN(id)),
-                  ];
-                  const maxId = Math.max(0, ...allOrderIds);
-                  const newId = (maxId + 1).toString();
-                  const newOrder: Order = {
-                    id: newId,
-                    items: [],
-                    tableId: tableId,
-                    status: 'In Preparation',
-                    orderType: 'Dine-In',
-                    createdAt: new Date(),
-                  };
-                  onOrderCreated(newOrder);
-                  updateTableStatus([tableId], 'Occupied');
-                  setAvailableTableAction(null);
+                  handleOpenCheckIn(availableTableAction);
                 }
               }}
             >
-              <UserCheck className="mr-2 h-4 w-4" /> {t('Mark Occupied')}
+              <UserCheck className="mr-2 h-4 w-4" /> {t('Check In Guest')}
             </Button>
             <Button
               variant="outline"
@@ -1179,7 +1523,7 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
                 }
               }}
             >
-              <Bookmark className="mr-2 h-4 w-4" /> {t('Reserve Table')}
+              <Bookmark className="mr-2 h-4 w-4" /> {t('Book Room')}
             </Button>
             <Button
               className="w-full bg-orange-500 hover:bg-orange-600 text-white"
@@ -1190,11 +1534,18 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
                 setAvailableTableAction(null);
               }}
             >
-              <CookingPot className="mr-2 h-4 w-4" /> {t('Take New Order')}
+              <CookingPot className="mr-2 h-4 w-4" /> {t('Room Service')}
             </Button>
           </div>
         </DialogContent>
       </Dialog>
+
+      <CheckInDialog
+        isOpen={isCheckInDialogOpen}
+        onOpenChange={setIsCheckInDialogOpen}
+        room={checkInRoom}
+        onSubmit={onCheckInSubmit}
+      />
 
       <CancelReservationDialog
         isOpen={isCancelReservationDialogOpen}
@@ -1216,6 +1567,12 @@ export default function TableManagement({ tables, orders, billHistory, updateTab
         table={tableForQr}
       />
 
-    </div>
+      <Dialog open={isLostAndFoundOpen} onOpenChange={setIsLostAndFoundOpen}>
+        <DialogContent className="max-w-6xl h-[90vh] overflow-y-auto p-0 border-none bg-transparent shadow-none">
+          <LostAndFound />
+        </DialogContent>
+      </Dialog>
+
+    </div >
   );
 }

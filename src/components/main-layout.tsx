@@ -5,7 +5,7 @@ import * as React from 'react';
 import { useLanguage } from '@/contexts/language-context';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Utensils, LayoutGrid, Soup, Users, Shield, Receipt, Package, PanelTop, PanelLeft, Users2, Menu as MenuIcon, HelpCircle, BellDot, Bookmark } from 'lucide-react';
+import { Utensils, LayoutGrid, Soup, Users, Shield, Receipt, Package, PanelTop, PanelLeft, Users2, Menu as MenuIcon, HelpCircle, BellDot, Bookmark, BedDouble, Luggage, ConciergeBell } from 'lucide-react';
 import { formatDistanceToNowStrict, isSameDay } from 'date-fns';
 import { useToast } from '@/hooks/use-toast';
 import type { Table, TableStatus, Order, Bill, Employee, OrderItem, Expense, InventoryItem, KOTPreference, OrderType, MenuCategory, CustomerOrder, Vendor, PendingBill, Customer, Attendance, Advance, EventBooking } from '@/lib/types';
@@ -18,6 +18,7 @@ import StaffManagement from "./staff-management";
 import ExpensesTracker from './expenses-tracker';
 import InventoryManagement from './inventory-management';
 import CustomerManagement from './customer-management';
+import LostAndFound from './lost-and-found';
 import { Separator } from '@/components/ui/separator';
 import { DndProvider } from 'react-dnd';
 import { HTML5Backend } from 'react-dnd-html5-backend';
@@ -117,7 +118,7 @@ export default function MainLayout({
 
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
   const [currentOrderItems, setCurrentOrderItems] = useState<OrderItem[]>([]);
-  const [activeTab, setActiveTab] = useState('pos');
+  const [activeTab, setActiveTab] = useState('tables');
   const [initialTableForManagement, setInitialTableForManagement] = useState<number | null>(null);
   const [navPosition, setNavPosition] = useState<NavPosition>('top');
   const [customerCreditLimit, setCustomerCreditLimit] = useState(10000);
@@ -156,6 +157,76 @@ export default function MainLayout({
 
     return () => unsub();
   }, [db, customerOrders.length, toast]);
+
+  const handleSetupComplete = (data: any) => {
+    try {
+      localStorage.setItem('setupComplete', 'true');
+      setShowSetupWizard(false);
+      setMenu(data.menu as any);
+      setInventory(data.inventory as any);
+      setEmployees(data.employees as any);
+      setCustomers(data.customers as any);
+      setVenueName(data.venue.name);
+      setCurrency(data.currency);
+      setKotPreference(data.kotPreference);
+      setVendors(data.vendors as any);
+      setLanguage(data.language as any);
+
+      localStorage.setItem('venueName', data.venue.name);
+      localStorage.setItem('venueDetails', JSON.stringify(data.venue));
+      localStorage.setItem('currency', data.currency);
+      localStorage.setItem('ownerDetails', JSON.stringify(data.owner));
+      localStorage.setItem('additionalOwners', JSON.stringify(data.additionalOwners || []));
+      localStorage.setItem('employees', JSON.stringify(data.employees));
+      localStorage.setItem('vendors', JSON.stringify(data.vendors));
+      localStorage.setItem('language', data.language);
+
+      // Handle Room Config from Wizard
+      if (data.roomsConfig) {
+        const start = parseInt(data.roomsConfig.startRoom) || 101;
+        const count = data.roomsConfig.roomCount || 10;
+        const newRooms: Table[] = Array.from({ length: count }, (_, i) => ({
+          id: start + i,
+          name: `Room ${start + i}`,
+          status: 'Available',
+          seats: 4,
+          currentGuest: undefined
+        }));
+        setTables(newRooms);
+        localStorage.setItem('roomsConfig', JSON.stringify(data.roomsConfig));
+      }
+
+      // Persist to Firestore immediately
+      if (db) {
+        // data.venue has { name, address, ... }
+        import('firebase/firestore').then(({ doc, setDoc }) => {
+          setDoc(doc(db, "settings", "venue"), {
+            venueName: data.venue.name,
+            currency: data.currency,
+            address: data.venue.address || '',
+            contactNumber: data.venue.contactNumber || '',
+            email: data.venue.email || '',
+            tagline: data.venue.tagline || '',
+            ownerName: data.owner ? data.owner.name : '',
+            ownerContact: data.owner ? data.owner.contactNumber : '',
+            ownerEmail: data.owner ? data.owner.email : '',
+          }, { merge: true }).catch(err => console.error("Immediate Firestore Sync Error (MainLayout):", err));
+        });
+      }
+
+      toast({
+        title: t("Setup Complete!"),
+        description: t("Your application is ready to use."),
+      });
+    } catch (e) {
+      console.error("Could not save setup data to localStorage", e);
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: "Could not save setup data. Please try again.",
+      });
+    }
+  };
 
   // Sync settings to Firestore whenever they change locally
   useEffect(() => {
@@ -353,10 +424,52 @@ export default function MainLayout({
   }, [selectedTableId, orders, pendingOrders]);
 
 
+  // Duplicate removed.
+
   useEffect(() => {
+    try {
+      const savedInitialRooms = localStorage.getItem('initialRooms');
+      if (savedInitialRooms) {
+        const initialRooms = JSON.parse(savedInitialRooms);
+        if (Array.isArray(initialRooms)) {
+          const newRooms: Table[] = initialRooms.map((r: any) => ({
+            id: parseInt(r.roomNumber) || 0,
+            name: r.roomName || `Room ${r.roomNumber}`,
+            status: 'Available' as TableStatus,
+            seats: 4,
+            currentGuest: undefined
+          })).filter(r => r.id > 0);
+          setTables(newRooms);
+          return;
+        }
+      }
+
+      const savedConfig = localStorage.getItem('roomsConfig');
+      if (savedConfig) {
+        const { startRoom, roomCount } = JSON.parse(savedConfig);
+        const start = parseInt(startRoom) || 101;
+        const count = parseInt(roomCount) || 10;
+
+        const newRooms: Table[] = Array.from({ length: count }, (_, i) => ({
+          id: start + i,
+          name: `Room ${start + i}`,
+          status: 'Available',
+          seats: 4,
+          currentGuest: undefined
+        }));
+
+        setTables(newRooms);
+        return;
+      }
+    } catch (e) {
+      console.error("Error loading rooms config:", e);
+    }
+
+    // Default fallback
     const initialTables: Table[] = Array.from({ length: 10 }, (_, i) => ({
       id: i + 1,
       status: 'Available',
+      seats: 4,
     }));
     setTables(initialTables);
   }, []);
@@ -382,26 +495,81 @@ export default function MainLayout({
     ? currentDateTime.toLocaleTimeString()
     : '';
 
-  const updateTableStatus = useCallback((tableIds: number[], status: TableStatus, reservationDetails?: Table['reservationDetails']) => {
+  const updateTableStatus = useCallback((tableIds: number[], status: TableStatus, reservationDetails?: Table['reservationDetails'], currentGuest?: Table['currentGuest']) => {
     setTables(tables => tables.map(t => {
       if (tableIds.includes(t.id)) {
-        return { ...t, status, reservationDetails: status === 'Reserved' ? reservationDetails : undefined };
+        const updatedTable = { ...t, status };
+
+        if (status === 'Available') {
+          updatedTable.reservationDetails = undefined;
+          updatedTable.currentGuest = undefined;
+        } else if (status === 'Reserved') {
+          updatedTable.reservationDetails = reservationDetails;
+          updatedTable.currentGuest = undefined;
+        } else if (status === 'Occupied') {
+          updatedTable.reservationDetails = undefined;
+          if (currentGuest) {
+            updatedTable.currentGuest = currentGuest;
+          }
+        }
+
+        return updatedTable;
       }
       return t;
     }));
   }, []);
 
-  const updateTableDetails = useCallback((tableId: number, details: { name?: string, seats?: number }) => {
+  const updateTableDetails = useCallback((tableId: number, details: { name?: string, seats?: number, tariff?: number }) => {
     setTables(prevTables => prevTables.map(t =>
-      t.id === tableId ? { ...t, name: details.name || t.name, seats: details.seats || t.seats } : t
+      t.id === tableId ? {
+        ...t,
+        name: details.name !== undefined ? details.name : t.name,
+        seats: details.seats !== undefined ? details.seats : t.seats,
+        tariff: details.tariff !== undefined ? details.tariff : t.tariff
+      } : t
     ));
     toast({ title: "Table Updated", description: `Details for Table ${tableId} have been saved.` });
   }, [toast]);
 
-  const addTable = () => {
+  const addTable = (customId?: number | { start: number, count: number } | { id: number, name: string }) => {
     setTables(prevTables => {
+      if (typeof customId === 'number') {
+        if (prevTables.some(t => t.id === customId)) {
+          toast({ variant: 'destructive', title: "Error", description: `Room ${customId} already exists.` });
+          return prevTables;
+        }
+        return [...prevTables, { id: customId, status: 'Available' as TableStatus }].sort((a, b) => a.id - b.id);
+      }
+
+      if (typeof customId === 'object' && customId !== null && 'id' in customId) {
+        const { id, name } = customId;
+        if (prevTables.some(t => t.id === id)) {
+          toast({ variant: 'destructive', title: "Error", description: `Room ${id} already exists.` });
+          return prevTables;
+        }
+        return [...prevTables, { id, name, status: 'Available' as TableStatus, seats: 4 }].sort((a, b) => a.id - b.id);
+      }
+
+      if (typeof customId === 'object' && customId !== null) {
+        const { start, count } = customId;
+        const newTables: Table[] = [];
+        let skipped = 0;
+        for (let i = 0; i < count; i++) {
+          const id = start + i;
+          if (!prevTables.some(t => t.id === id)) {
+            newTables.push({ id, status: 'Available' });
+          } else {
+            skipped++;
+          }
+        }
+        if (skipped > 0) {
+          toast({ title: "Partial Update", description: `${skipped} rooms were skipped as they already exist.` });
+        }
+        return [...prevTables, ...newTables].sort((a, b) => a.id - b.id);
+      }
+
       const newTableId = prevTables.length > 0 ? Math.max(...prevTables.map(t => t.id)) + 1 : 1;
-      const newTable: Table = { id: newTableId, status: 'Available' };
+      const newTable: Table = { id: newTableId, status: 'Available' as TableStatus };
       return [...prevTables, newTable];
     });
   };
@@ -523,48 +691,11 @@ export default function MainLayout({
     return [];
 
   }, [orders, initialBills, setOrders, updateTableStatus, toast, setActiveTab, setSelectedTableId, initialKotPreference]);
-
   const toggleNavPosition = () => {
     setNavPosition(pos => pos === 'top' ? 'left' : 'top');
   }
 
-  const handleSetupComplete = (data: any) => {
-    try {
-      localStorage.setItem('setupComplete', 'true');
-      setVenueName(data.venue.name);
-      setEmployees(prev => [...(data.employees || [])]); // Append or replace? Setup usually replaces or initializes. Let's merge if needed, but for "Re-run" let's be careful. Actually, SetupWizard returns employees.
-      // Better to check if we should overwrite. For now, let's update state.
-      // But critical: Currency
-      if (data.currency) {
-        setCurrency(data.currency);
-      }
-
-      setVendors(data.vendors);
-      localStorage.setItem('venueName', data.venue.name);
-
-      // Persist to Firestore immediately
-      if (db) {
-        // data.venue has { name, address, ... }
-        import('firebase/firestore').then(({ doc, setDoc }) => {
-          setDoc(doc(db, "settings", "venue"), {
-            venueName: data.venue.name,
-            currency: data.currency,
-            address: data.venue.address || '',
-            contactNumber: data.venue.contactNumber || '',
-            email: data.venue.email || '',
-            tagline: data.venue.tagline || '',
-            ownerName: data.owner ? data.owner.name : '',
-            ownerContact: data.owner ? data.owner.contactNumber : '',
-            ownerEmail: data.owner ? data.owner.email : '',
-          }, { merge: true }).catch(err => console.error("Immediate Firestore Sync Error (MainLayout):", err));
-        });
-      }
-
-    } catch (e) {
-      console.error("Could not access localStorage", e);
-    }
-    setShowSetupWizard(false);
-  }
+  // Duplicate removed.
 
 
 
@@ -578,11 +709,11 @@ export default function MainLayout({
   }
 
   const navItems = [
-    { value: 'pos', label: t('Main'), icon: Utensils },
-    { value: 'tables', label: t('Tables'), icon: LayoutGrid },
+    { value: 'tables', label: t('Rooms'), icon: BedDouble },
+    { value: 'pos', label: t('Room Service'), icon: ConciergeBell },
     { value: 'kitchen', label: t('Kitchen & Inventory'), icon: Soup },
     { value: 'expenses', label: t('Expenses'), icon: Receipt },
-    { value: 'customers', label: t('Customers & Bookings'), icon: Users2 },
+    { value: 'customers', label: t('Guests & Bookings'), icon: Users2 },
     { value: 'staff', label: t('Staff'), icon: Users },
     { value: 'admin', label: t('Admin'), icon: Shield },
   ];
@@ -803,6 +934,7 @@ export default function MainLayout({
                 currency={initialCurrency}
               />
             </TabsContent>
+
             <TabsContent value="admin" className="m-0 p-0 h-full">
               <AdminDashboard
                 billHistory={initialBills}

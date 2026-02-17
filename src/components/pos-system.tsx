@@ -16,7 +16,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from '@/hooks/use-toast';
-import { Search, Plus, Minus, X, LayoutGrid, List, Rows, ChevronsUpDown, Palette, Shuffle, ClipboardList, Send, CheckCircle2, Users, Bookmark, Sparkles, Repeat, Edit, UserCheck, BookmarkX, Printer, Loader2, BookOpen, Trash2 as TrashIcon, QrCode as QrCodeIcon, MousePointerClick, Eye, Hand, ShoppingBag, BarChart, Users2, Bike, ShoppingBasket, Armchair, Menu as MenuIcon, ShoppingCart } from 'lucide-react';
+import { Search, Plus, Minus, X, LayoutGrid, List, Rows, ChevronsUpDown, Palette, Shuffle, ClipboardList, Send, CheckCircle2, Users, Bookmark, Sparkles, Repeat, Edit, UserCheck, BookmarkX, Printer, Loader2, BookOpen, Trash2 as TrashIcon, QrCode as QrCodeIcon, MousePointerClick, Eye, Hand, ShoppingBag, BarChart, Users2, Bike, ShoppingBasket, Armchair, Menu as MenuIcon, ShoppingCart, BedDouble } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useDrag, useDrop } from 'react-dnd';
@@ -209,8 +209,9 @@ function OrderPanel({
   customerDetails,
   updateInstruction,
   setCustomers,
-  currency = 'Rs.',
-  allMenuItems = [],
+  currency,
+  roomCharge,
+  allMenuItems,
 }: {
   orderItems: OrderItem[];
   handleDropOnOrder: (item: MenuItem) => void;
@@ -235,9 +236,13 @@ function OrderPanel({
   updateInstruction: (name: string, instruction: string) => void;
   setCustomers: React.Dispatch<React.SetStateAction<Customer[]>>;
   currency?: string;
+  roomCharge?: number;
   allMenuItems?: MenuItem[];
 }) {
   const { t } = useLanguage();
+  const safeCurrency = currency || 'Rs.';
+  const safeRoomCharge = roomCharge || 0;
+  const safeAllMenuItems = allMenuItems || [];
   const [isInstructionDialogOpen, setIsInstructionDialogOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<{ name: string, instruction: string } | null>(null);
   const [instructionText, setInstructionText] = useState('');
@@ -300,7 +305,7 @@ function OrderPanel({
     }
 
     const renderItem = (item: OrderItem, isNew: boolean) => {
-      const menuItem = allMenuItems.find(m => m.name === item.name);
+      const menuItem = safeAllMenuItems.find(m => m.name === item.name);
       const isLow = menuItem?.status === 'low';
       const isOut = menuItem?.status === 'out';
 
@@ -330,7 +335,7 @@ function OrderPanel({
                 {t('Note:')} {item.instruction}
               </p>
             )}
-            <p className="text-sm text-muted-foreground">{currency}{item.price.toFixed(2)}</p>
+            <p className="text-sm text-muted-foreground">{safeCurrency}{item.price.toFixed(2)}</p>
           </div>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-primary" onClick={() => openInstructionDialog(item)}>
@@ -460,18 +465,28 @@ function OrderPanel({
 
         <div className="space-y-2 text-lg">
           <div className="flex justify-between">
+            <span>{t('Items Total')}:</span>
+            <span className="font-bold">{safeCurrency}{(subtotal - safeRoomCharge).toFixed(2)}</span>
+          </div>
+          {safeRoomCharge > 0 && (
+            <div className="flex justify-between text-blue-600 dark:text-blue-400">
+              <span className="flex items-center gap-1"><BedDouble size={14} /> {t('Room Tariff')}:</span>
+              <span className="font-bold">{safeCurrency}{safeRoomCharge.toFixed(2)}</span>
+            </div>
+          )}
+          <div className="flex justify-between">
             <span>{t('Subtotal')}:</span>
-            <span className="font-bold">{currency}{subtotal.toFixed(2)}</span>
+            <span className="font-bold">{safeCurrency}{subtotal.toFixed(2)}</span>
           </div>
           {discount > 0 && (
             <div className="flex justify-between text-accent-foreground">
               <span>{t('Discount')} ({discount}%):</span>
-              <span className="font-bold">-{currency}{(subtotal - total).toFixed(2)}</span>
+              <span className="font-bold">-{safeCurrency}{(subtotal - total).toFixed(2)}</span>
             </div>
           )}
           <div className="flex justify-between font-bold text-2xl border-t pt-2 mt-2 bg-primary/20 p-2 rounded-md">
             <span>{t('Total')}:</span>
-            <span>{currency}{total.toFixed(2)}</span>
+            <span>{safeCurrency}{total.toFixed(2)}</span>
           </div>
         </div>
         <div className="flex flex-col gap-2 pt-2">
@@ -727,6 +742,38 @@ export default function PosSystem({
 
   const menuCategories = useMemo(() => menu.map(c => c.name), [menu]);
 
+  const allMenuItems: MenuItem[] = useMemo(() =>
+    menu.flatMap(cat => {
+      const mainItems = cat.items.map(i => ({ ...i, category: cat.name }));
+      const subItems = (cat.subcategories || []).flatMap(sc =>
+        sc.items.map(i => ({ ...i, category: cat.name }))
+      );
+      return [...mainItems, ...subItems];
+    }),
+    [menu]
+  );
+
+  const roomCharge = useMemo(() => {
+    if (selectedOrderType !== 'Dine-In' || !selectedTableId) return 0;
+    const room = tables.find(t => t.id === selectedTableId);
+    if (!room || room.status !== 'Occupied' || !room.currentGuest) return 0;
+
+    const tariff = room.currentGuest.tariff || room.tariff || 0;
+    const checkInTime = new Date(room.currentGuest.checkInTime);
+    const now = new Date();
+    const diffInMs = now.getTime() - checkInTime.getTime();
+    const diffInHours = diffInMs / (1000 * 60 * 60);
+    const days = Math.max(1, Math.ceil(diffInHours / 24));
+
+    return days * tariff;
+  }, [selectedOrderType, selectedTableId, tables]);
+
+  const subtotal = useMemo(() => {
+    const itemsTotal = orderItems.reduce((acc, item) => acc + item.price * item.quantity, 0);
+    return itemsTotal + roomCharge;
+  }, [orderItems, roomCharge]);
+  const total = useMemo(() => subtotal * (1 - discount / 100), [subtotal, discount]);
+
   useEffect(() => {
     setActiveAccordionItems(menuCategories);
   }, [menuCategories]);
@@ -748,7 +795,8 @@ export default function PosSystem({
     if (orderItems.length === 0) return '';
 
     const pad = (str: string, len: number, char = ' ') => str.padEnd(len, char);
-    const subtotal = orderItems.reduce((acc, item) => acc + item.price * item.quantity, 0);
+    const itemsTotal = orderItems.reduce((acc, item) => acc + item.price * item.quantity, 0);
+    const subtotal = itemsTotal + (roomCharge || 0);
     const total = subtotal * (1 - discount / 100);
     const money = (val: number) => `${currency}${val.toFixed(2)}`;
 
@@ -757,6 +805,10 @@ export default function PosSystem({
     receiptLines.push(`    ${venueName}    `);
     receiptLines.push('*************************');
     receiptLines.push('');
+    if (selectedTableId) {
+      receiptLines.push(`ROOM: ${selectedTableId}`);
+      receiptLines.push('-------------------------');
+    }
     receiptLines.push('Order Details:');
     orderItems.forEach((item, index) => {
       const lineTotal = item.price * item.quantity;
@@ -765,6 +817,11 @@ export default function PosSystem({
       const line = `${pad(`${index + 1}. ${qtyName}`, 25)} ${priceStr.padStart(10)}`;
       receiptLines.push(line);
     });
+
+    if (roomCharge > 0) {
+      receiptLines.push('-------------------------');
+      receiptLines.push(`${pad('Room Tariff:', 25)} ${money(roomCharge).padStart(10)}`);
+    }
     receiptLines.push('');
     receiptLines.push('-------------------------');
     receiptLines.push(`${pad('Subtotal:', 25)} ${money(subtotal).padStart(10)}`);
@@ -781,7 +838,7 @@ export default function PosSystem({
     receiptLines.push('*************************');
 
     return receiptLines.join('\n');
-  }, [orderItems, discount, venueName, currency]);
+  }, [orderItems, discount, venueName, currency, selectedTableId, roomCharge]);
 
   /* 
    * KOT Grouping Logic
@@ -819,20 +876,7 @@ export default function PosSystem({
     setSelectedOrderType('Home-Delivery');
   }
 
-  /* 
-   * Flatten menu for easy lookup.
-   * Note: We map to MenuItem, not OrderItem, so we can access properties like 'status' and 'isVeg'.
-   */
-  const allMenuItems: MenuItem[] = useMemo(() =>
-    menu.flatMap(cat => {
-      const mainItems = cat.items.map(i => ({ ...i, category: cat.name }));
-      const subItems = (cat.subcategories || []).flatMap(sc =>
-        sc.items.map(i => ({ ...i, category: cat.name }))
-      );
-      return [...mainItems, ...subItems];
-    }),
-    [menu]
-  );
+
 
   const filteredMenu = useMemo(() => {
     let menuToFilter = menu;
@@ -994,9 +1038,6 @@ export default function PosSystem({
     setCategoryColors(newCategoryColors);
     toast({ title: t("Colors Shuffled!"), description: t("New random colors have been applied to the categories.") });
   };
-
-  const subtotal = useMemo(() => orderItems.reduce((acc, item) => acc + item.price * item.quantity, 0), [orderItems]);
-  const total = useMemo(() => subtotal * (1 - discount / 100), [subtotal, discount]);
 
   const addToOrder = useCallback((item: MenuItem, quantity: number) => {
     const itemWithCategory = allMenuItems.find(i => i.name === item.name);
@@ -1333,7 +1374,7 @@ export default function PosSystem({
     activeOrder, billHistory, customerDetails, isProcessing, onOrderCreated,
     orders, selectedOrderType, selectedTableId, setActiveOrder, setOrders,
     toast, updateTableStatus, inventory, setInventory, allMenuItems,
-    orderItems, getNewItems, groupItemsForKOT, kotPreference, setPendingOrders
+    orderItems, getNewItems, groupItemsForKOT, kotPreference, setPendingOrders, roomCharge
   ]);
 
   const handleDropItemOnTable = (tableId: number, item: MenuItem) => {
@@ -1384,7 +1425,8 @@ export default function PosSystem({
       return;
     }
 
-    const sub = finalOrderItems.reduce((acc, item) => acc + item.price * item.quantity, 0);
+    const itemsTot = finalOrderItems.reduce((acc, item) => acc + item.price * item.quantity, 0);
+    const sub = itemsTot + (roomCharge || 0);
     const tot = sub * (1 - discount / 100);
 
     const finalReceipt = getLocalReceipt();
@@ -2087,8 +2129,9 @@ export default function PosSystem({
               handleQuickAssign={handleQuickAssign}
               subtotal={subtotal}
               total={total}
+              roomCharge={roomCharge}
               setCustomers={setCustomers}
-              currency="Rs."
+              currency={currency}
               allMenuItems={allMenuItems}
               discount={discount}
               setDiscount={setDiscount}
@@ -2108,7 +2151,7 @@ export default function PosSystem({
                     <Users2 className="mr-2 h-5 w-5" />{t('Dine-In')}
                   </Button>
                   <Button variant={selectedOrderType === 'Take-Away' ? 'default' : 'outline'} className="h-12 text-base flex-1 min-w-[100px]" onClick={() => handleSetOrderType('Take-Away')}>
-                    <ShoppingBasket className="mr-2 h-5 w-5" />{t('Take Away')}
+                    <ShoppingBasket className="mr-2 h-5 w-5" />{t('Take-Away')}
                   </Button>
                   <Button variant={selectedOrderType === 'Home-Delivery' ? 'default' : 'outline'} className="h-12 text-base flex-1 min-w-[100px]" onClick={() => handleSetOrderType('Home-Delivery')}>
                     <Bike className="mr-2 h-5 w-5" />{t('Delivery')}
@@ -2244,6 +2287,7 @@ export default function PosSystem({
           handleQuickAssign={handleQuickAssign}
           subtotal={subtotal}
           total={total}
+          roomCharge={roomCharge}
           setCustomers={setCustomers}
           discount={discount}
           setDiscount={setDiscount}

@@ -133,6 +133,12 @@ export default function AppEntry({
     setCurrency(data.currency);
     setLanguage(data.language);
 
+    if (data.initialRooms) {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('initialRooms', JSON.stringify(data.initialRooms));
+      }
+    }
+
     // Create initial employees
     if (data.employees && data.employees.length > 0) {
       const newEmployees: Employee[] = data.employees.map((emp, index) => ({

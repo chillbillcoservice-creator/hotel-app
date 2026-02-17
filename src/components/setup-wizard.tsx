@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Building2, CheckCircle2, User, Users, Plus, Trash2, ArrowRight, ArrowLeft, Rocket, ChevronDown, ChevronUp, PlusCircle, Truck } from "lucide-react";
+import { Building2, CheckCircle2, User, Users, Plus, Trash2, ArrowRight, ArrowLeft, Rocket, ChevronDown, ChevronUp, PlusCircle, Truck, BedDouble } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SetupData, VenueDetails, OwnerDetails, Employee } from "@/lib/types";
 import { ThemeToggle } from "./theme-toggle";
@@ -21,8 +21,9 @@ interface SetupWizardProps {
 const steps = [
   { id: 1, title: "Venue", icon: Building2 },
   { id: 2, title: "Owner", icon: User },
-  { id: 3, title: "Staff", icon: Users },
-  { id: 4, title: "Vendors", icon: Truck },
+  { id: 3, title: "Rooms", icon: BedDouble },
+  { id: 4, title: "Staff", icon: Users },
+  { id: 5, title: "Vendors", icon: Truck },
 ];
 
 function WizardSection({ title, children, defaultOpen = false }: { title: string, children: React.ReactNode, defaultOpen?: boolean }) {
@@ -186,6 +187,14 @@ export default function SetupWizard({ onComplete, initialData }: SetupWizardProp
     email: initialData?.owner?.email || "",
   });
 
+  // Room Configuration State
+  const [customRooms, setCustomRooms] = useState<{ roomNumber: string; roomName: string; type: string }[]>([
+    { roomNumber: "101", roomName: "Deluxe Room", type: "Deluxe" }
+  ]);
+  const [newRoomNumber, setNewRoomNumber] = useState("");
+  const [newRoomName, setNewRoomName] = useState("");
+  const [newRoomType, setNewRoomType] = useState("Standard");
+
   const [additionalOwners, setAdditionalOwners] = useState<OwnerDetails[]>(initialData?.additionalOwners || []);
   const [newOwnerName, setNewOwnerName] = useState("");
   const [newOwnerContact, setNewOwnerContact] = useState("");
@@ -207,7 +216,7 @@ export default function SetupWizard({ onComplete, initialData }: SetupWizardProp
   );
 
   const handleNext = () => {
-    if (step < 4) setStep(step + 1);
+    if (step < 5) setStep(step + 1);
   };
 
   const handleBack = () => {
@@ -302,7 +311,8 @@ export default function SetupWizard({ onComplete, initialData }: SetupWizardProp
       employees: validEmployees,
       vendors: validVendors,
       currency: finalCurrency || "$",
-      language: language
+      language: language,
+      initialRooms: customRooms
     });
   };
 
@@ -324,7 +334,7 @@ export default function SetupWizard({ onComplete, initialData }: SetupWizardProp
             </DialogTitle>
           </div>
 
-          <div className="grid grid-cols-4 gap-2 w-full">
+          <div className="grid grid-cols-5 gap-2 w-full">
             {steps.map((s) => (
               <button
                 key={s.id}
@@ -624,6 +634,102 @@ export default function SetupWizard({ onComplete, initialData }: SetupWizardProp
 
           {step === 3 && (
             <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-300">
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-lg font-semibold flex items-center gap-2">
+                      <BedDouble className="h-5 w-5 text-orange-500" /> Room Configuration
+                    </h3>
+                    <p className="text-sm text-muted-foreground">Add rooms with specific names and types (e.g. 101, Suite).</p>
+                  </div>
+                </div>
+
+                <div className="bg-card/50 backdrop-blur-sm p-4 rounded-xl border border-border shadow-sm space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+                    <div className="space-y-2">
+                      <Label className="text-xs">Room Number</Label>
+                      <Input
+                        placeholder="e.g. 102"
+                        value={newRoomNumber}
+                        onChange={(e) => setNewRoomNumber(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Room Name / Label</Label>
+                      <Input
+                        placeholder="e.g. Family Suite"
+                        value={newRoomName}
+                        onChange={(e) => setNewRoomName(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs">Room Type</Label>
+                      <Select value={newRoomType} onValueChange={setNewRoomType}>
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select Type" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="Standard">Standard</SelectItem>
+                          <SelectItem value="Deluxe">Deluxe</SelectItem>
+                          <SelectItem value="Suite">Suite</SelectItem>
+                          <SelectItem value="Family">Family</SelectItem>
+                          <SelectItem value="Executive">Executive</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                  <Button
+                    className="w-full"
+                    onClick={() => {
+                      if (newRoomNumber) {
+                        setCustomRooms([...customRooms, {
+                          roomNumber: newRoomNumber,
+                          roomName: newRoomName || `Room ${newRoomNumber}`,
+                          type: newRoomType
+                        }]);
+                        setNewRoomNumber("");
+                        setNewRoomName("");
+                        setNewRoomType("Standard");
+                      }
+                    }}
+                  >
+                    <PlusCircle className="mr-2 h-4 w-4" /> Add Room
+                  </Button>
+                </div>
+
+                <div className="space-y-2">
+                  {customRooms.map((room, idx) => (
+                    <div key={idx} className="flex items-center justify-between p-3 bg-muted/30 border rounded-lg">
+                      <div className="flex items-center gap-3">
+                        <div className="h-8 w-8 rounded-full bg-orange-500/10 flex items-center justify-center text-orange-600 font-bold text-xs">
+                          {room.roomNumber}
+                        </div>
+                        <div>
+                          <p className="font-medium text-sm">{room.roomName}</p>
+                          <p className="text-xs text-muted-foreground">{room.type}</p>
+                        </div>
+                      </div>
+                      <Button variant="ghost" size="icon" onClick={() => {
+                        const newRooms = [...customRooms];
+                        newRooms.splice(idx, 1);
+                        setCustomRooms(newRooms);
+                      }}>
+                        <Trash2 size={14} className="text-muted-foreground hover:text-red-500" />
+                      </Button>
+                    </div>
+                  ))}
+                  {customRooms.length === 0 && (
+                    <div className="text-center py-8 text-muted-foreground text-sm">
+                      No rooms added. Add a room to continue.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {step === 4 && (
+            <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-300">
               {employees.map((emp, idx) => (
                 <div key={idx} className="bg-card/50 backdrop-blur-sm p-6 rounded-xl border border-border shadow-sm space-y-6 relative">
                   <div className="absolute top-4 right-4">
@@ -703,7 +809,7 @@ export default function SetupWizard({ onComplete, initialData }: SetupWizardProp
             </div>
           )}
 
-          {step === 4 && (
+          {step === 5 && (
             <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-300">
               {vendors.map((v, idx) => (
                 <div key={idx} className="bg-card/50 backdrop-blur-sm p-6 rounded-xl border border-border shadow-sm space-y-6 relative">
@@ -757,15 +863,18 @@ export default function SetupWizard({ onComplete, initialData }: SetupWizardProp
             <div className="flex-1 flex justify-center">
               <button
                 type="button"
-                onClick={handleFinish}
+                onClick={() => {
+                  if (step < 5) handleNext();
+                  else handleFinish();
+                }}
                 className="text-xs text-orange-500 hover:text-orange-400 font-medium opacity-80 hover:opacity-100 transition-opacity"
               >
-                {t('Skip for now')}
+                {step < 5 ? t('Skip this step') : t('Skip for now')}
               </button>
             </div>
 
             <div className="flex-1 flex justify-end">
-              {step < 4 ? (
+              {step < 5 ? (
                 <Button
                   onClick={handleNext}
                   className="bg-orange-500 hover:bg-orange-600 text-white min-w-[100px]"

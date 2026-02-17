@@ -50,11 +50,24 @@ export interface Table {
   status: TableStatus;
   name?: string;
   seats?: number;
+  tariff?: number;
   reservationDetails?: {
     name: string;
     time: string;
     mobile?: string;
-  }
+  };
+  currentGuest?: {
+    name: string;
+    mobile?: string;
+    email?: string;
+    origin?: string;
+    destination?: string;
+    purpose?: string;
+    checkInTime: Date;
+    guestsCount?: number;
+    advanceAmount?: number;
+    tariff?: number;
+  };
 }
 
 export type OrderType = 'Dine-In' | 'Take-Away' | 'Home-Delivery';
@@ -337,4 +350,14 @@ export interface SetupData {
   vendors?: Partial<Vendor>[];
   currency: string;
   language: string;
+  roomsConfig?: {
+    startRoom: string;
+    roomCount: number;
+    floors?: number;
+  };
+  initialRooms?: {
+    roomNumber: string;
+    roomName: string; // e.g., Suite, Family, etc.
+    type: string;
+  }[];
 }
